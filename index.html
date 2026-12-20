@@ -74,8 +74,9 @@ input[type=file]{display:none}
 
 /* viewer */
 .viewer{background:var(--viewbg)}
-.pages{position:fixed;inset:0;overflow:auto;display:flex;background:var(--viewbg);touch-action:pan-x pan-y;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
-.sheet{margin:auto;flex:none;display:flex;gap:8px;padding:6px}
+.pages{position:fixed;inset:0;overflow:hidden;background:var(--viewbg);touch-action:none;overscroll-behavior:none;user-select:none;-webkit-user-select:none;cursor:grab}
+.pages.drag{cursor:grabbing}
+.sheet{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform;display:flex;gap:8px;padding:6px}
 .sheet.stack{flex-direction:column;align-items:center}
 .sheet.side{flex-direction:row;align-items:flex-start}
 .sheet canvas{display:block;flex:none;background:#fff;filter:var(--pagefx);box-shadow:0 1px 4px rgba(0,0,0,.25)}
@@ -218,6 +219,8 @@ document.addEventListener('keydown',e=>{
     else if(e.key==='+'||e.key==='=')zoomBy(1.25);
     else if(e.key==='-')zoomBy(0.8);
     else if(e.key==='0')fitAll(true);
+    else if(e.key==='ArrowUp')panBy(0,120);
+    else if(e.key==='ArrowDown')panBy(0,-120);
     else if(e.key==='Escape')$('backBtn').click();
   }
 });
@@ -268,6 +271,7 @@ async function openHymn(n){
   if(sheet.children.length)sheet.classList.add('fade');
   show('view'); flash();
   if(!sheet.children.length)sheet.innerHTML='<div class="msg">Loading…</div>';
+  if(!pagesC.length&&sheet.querySelector('.msg'))home();
   if(location.hash!=='#h'+n){try{history.replaceState(null,'','#h'+n)}catch(e){}}
   const from=START[n]||MAP[n-1], to=(n<TOTAL?MAP[n]:END)-1;
   const w=Math.max(window.innerWidth,window.innerHeight), dpr=Math.min(window.devicePixelRatio||1,3), q=Math.max(dpr*2,3);
@@ -278,9 +282,9 @@ async function openHymn(n){
     const c=document.createElement('canvas'); c.width=Math.floor(vp.width); c.height=Math.floor(vp.height);
     await page.render({canvasContext:c.getContext('2d'),viewport:vp}).promise; if(my!==token) return;
     pagesC.push(crop(c));
-    if(p===from){sheet.innerHTML='';sheet.classList.remove('fade');box.scrollTo(0,0);}
+    if(p===from){sheet.innerHTML='';sheet.classList.remove('fade');}
     sheet.appendChild(pagesC[pagesC.length-1]);
-    if(!touched)applyPref(); else applyScale(scale);
+    if(!touched)applyPref(); else if(p===from){applyScale(scale);home();} else{applyScale(scale);clampPos();place();}
   }
   flash();
 }
@@ -310,7 +314,9 @@ function crop(c){
 }
 
 // ---- viewer: layout & zoom ----
+// The hymn sits on a free canvas: drag it anywhere, pinch or wheel to zoom.
 const GAP=8, PAD=6;
+let tx=0, ty=0;       // where the hymn's top-left corner sits on screen
 function contentSize(lay){
   let w=0,h=0;
   pagesC.forEach((c,i)=>{
@@ -334,14 +340,28 @@ function setLayout(l){layout=l;sheet.className='sheet '+l;$('layBtn').textConten
 function applyScale(s){
   if(!pagesC.length)return;
   const f=fitScales(layout);
-  scale=Math.min(Math.max(s,f.all*0.5),f.width*5);
+  scale=Math.min(Math.max(s,f.all*0.25),f.width*8);
   pagesC.forEach(c=>{c.style.width=(c.width*scale)+'px';c.style.height=(c.height*scale)+'px';});
+}
+function place(){sheet.style.transform='translate('+tx+'px,'+ty+'px)';}
+// let the hymn go anywhere, but keep a corner of it on screen so it can't get lost
+function clampPos(){
+  const w=sheet.offsetWidth,h=sheet.offsetHeight,vw=box.clientWidth,vh=box.clientHeight;
+  const kx=Math.min(90,w*0.5), ky=Math.min(90,h*0.5);
+  tx=Math.min(Math.max(tx,kx-w),vw-kx);
+  ty=Math.min(Math.max(ty,ky-h),vh-ky);
+}
+// starting spot: centred across; centred down if it fits, otherwise from the top
+function home(){
+  const w=sheet.offsetWidth,h=sheet.offsetHeight,vw=box.clientWidth,vh=box.clientHeight;
+  tx=w<=vw?(vw-w)/2:0; ty=h<=vh?(vh-h)/2:0; place();
 }
 function applyPref(){
   if(!pagesC.length)return;
   setLayout(bestLayout());
   const f=fitScales(layout);
   applyScale(zoomPref.mode==='w'?f.width*zoomPref.r:f.all);
+  home();
 }
 function remember(){
   const f=fitScales(layout);
@@ -350,69 +370,127 @@ function remember(){
 }
 // zoom keeping the point (cx,cy) on screen still
 function zoomAt(s,cx,cy){
-  const r=sheet.getBoundingClientRect(), old=scale;
-  const px=(cx-r.left)/old, py=(cy-r.top)/old;
+  const w0=sheet.offsetWidth||1,h0=sheet.offsetHeight||1, fx=(cx-tx)/w0, fy=(cy-ty)/h0;
   applyScale(s);
-  const r2=sheet.getBoundingClientRect();
-  box.scrollLeft+=r2.left-(cx-px*scale);
-  box.scrollTop+=r2.top-(cy-py*scale);
+  tx=cx-fx*sheet.offsetWidth; ty=cy-fy*sheet.offsetHeight;
+  clampPos(); place();
 }
 function zoomBy(k){touched=true;zoomAt(scale*k,box.clientWidth/2,box.clientHeight/2);remember();toast(Math.round(scale/fitScales(layout).width*100)+'%');flash();}
-function fitAll(say){touched=true;applyScale(fitScales(layout).all);box.scrollTo(0,0);remember();if(say)toast('Whole hymn');flash();}
+function fitAll(say){touched=true;applyScale(fitScales(layout).all);home();remember();if(say)toast('Whole hymn');flash();}
 $('zIn').onclick=()=>zoomBy(1.25);
 $('zOut').onclick=()=>zoomBy(0.8);
 $('zFit').onclick=()=>{
-  // tap Fit: whole hymn; tap again: fit to width
+  // tap Fit: whole hymn, back in the middle; tap again: fit to width
   const f=fitScales(layout);
-  if(Math.abs(scale-f.all)/f.all<0.02&&Math.abs(f.width-f.all)/f.all>0.02){touched=true;applyScale(f.width);box.scrollTo(0,0);remember();toast('Fit width');flash();}
+  if(Math.abs(scale-f.all)/f.all<0.02&&Math.abs(f.width-f.all)/f.all>0.02){touched=true;applyScale(f.width);home();remember();toast('Fit width');flash();}
   else fitAll(true);
 };
 $('layBtn').onclick=()=>{
   setLayout(layout==='side'?'stack':'side');
   layoutPref=layout;lsSet('layout',layoutPref);
-  touched=true;applyScale(fitScales(layout).all);box.scrollTo(0,0);remember();
+  touched=true;applyScale(fitScales(layout).all);home();remember();
   toast(layout==='side'?'Pages side by side':'Pages stacked');flash();
 };
 $('layBtn').addEventListener('contextmenu',e=>{e.preventDefault();layoutPref='auto';lsSet('layout','auto');applyPref();toast('Layout: automatic');});
-window.addEventListener('resize',()=>{if($('view').classList.contains('on')&&pagesC.length){if(zoomPref.mode==='fit'||!touched)applyPref();else applyScale(scale);}});
+window.addEventListener('resize',()=>{if($('view').classList.contains('on')&&pagesC.length){if(zoomPref.mode==='fit'||!touched)applyPref();else{applyScale(scale);clampPos();place();}}});
 
-// ---- viewer: touch (pinch to zoom, swipe for next/prev, tap for controls) ----
-let pinch=null, swipe=null, rafP=0;
-function dist(t){return Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY);}
-box.addEventListener('touchstart',e=>{
-  if(e.touches.length===2){
-    swipe=null;
-    pinch={d:dist(e.touches),s:scale};
-  }else if(e.touches.length===1&&!pinch){
-    const t=e.touches[0];
-    swipe={x:t.clientX,y:t.clientY,t:Date.now(),sl:box.scrollLeft,max:box.scrollWidth-box.clientWidth};
-  }
-},{passive:true});
-box.addEventListener('touchmove',e=>{
-  if(pinch&&e.touches.length===2){
-    e.preventDefault();
-    const t=e.touches, cx=(t[0].clientX+t[1].clientX)/2, cy=(t[0].clientY+t[1].clientY)/2, k=dist(t)/pinch.d;
-    cancelAnimationFrame(rafP);
-    rafP=requestAnimationFrame(()=>{touched=true;zoomAt(pinch.s*k,cx,cy);});
-  }
-},{passive:false});
-box.addEventListener('touchend',e=>{
-  if(pinch){if(e.touches.length===0){pinch=null;remember();flash();}return;}
-  if(!swipe)return;
-  const t=e.changedTouches[0], dx=t.clientX-swipe.x, dy=t.clientY-swipe.y, dt=Date.now()-swipe.t, s=swipe; swipe=null;
-  if(dt>700||Math.abs(dx)<60||Math.abs(dx)<Math.abs(dy)*1.8)return;
-  // only change hymn when the page isn't being panned sideways
-  if(dx<0&&s.sl>=s.max-2&&current<TOTAL)openHymn(current+1);
-  else if(dx>0&&s.sl<=2&&current>1)openHymn(current-1);
+// ---- viewer: touch & mouse ----
+// one finger (or mouse) drags the hymn anywhere; two fingers pinch-zoom and move it;
+// a quick sideways flick changes hymn when the full width is on screen;
+// tap shows or hides the controls; double-tap zooms in there, or back to the whole hymn.
+const pts=new Map();
+let drag=null, pinch=null, glide=0, lastTap=null, tapT=null, wheelT=0;
+function stopGlide(){cancelAnimationFrame(glide);glide=0;}
+function startDrag(p,moved){drag={id:p.pointerId,x:p.clientX,y:p.clientY,tx,ty,t:Date.now(),moved,samples:[{x:p.clientX,y:p.clientY,t:performance.now()}]};}
+box.addEventListener('pointerdown',e=>{
+  if(e.pointerType==='mouse'&&e.button!==0)return;
+  stopGlide();
+  try{box.setPointerCapture(e.pointerId);}catch(_){}
+  pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(pts.size===2){
+    const [a,b]=[...pts.values()], mx=(a.x+b.x)/2, my=(a.y+b.y)/2;
+    pinch={d:Math.hypot(a.x-b.x,a.y-b.y)||1,s:scale,fx:(mx-tx)/(sheet.offsetWidth||1),fy:(my-ty)/(sheet.offsetHeight||1)};
+    drag=null;
+  }else if(pts.size===1){startDrag(e,false);box.classList.add('drag');}
 });
+box.addEventListener('pointermove',e=>{
+  if(!pts.has(e.pointerId))return;
+  pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(pinch&&pts.size>=2){
+    const [a,b]=[...pts.values()], mx=(a.x+b.x)/2, my=(a.y+b.y)/2;
+    touched=true;
+    applyScale(pinch.s*Math.hypot(a.x-b.x,a.y-b.y)/pinch.d);
+    tx=mx-pinch.fx*sheet.offsetWidth; ty=my-pinch.fy*sheet.offsetHeight;
+    clampPos(); place();
+  }else if(drag&&e.pointerId===drag.id){
+    const dx=e.clientX-drag.x, dy=e.clientY-drag.y;
+    if(!drag.moved&&Math.hypot(dx,dy)<8)return;
+    drag.moved=true;
+    tx=drag.tx+dx; ty=drag.ty+dy; clampPos(); place();
+    const now=performance.now(); drag.samples.push({x:e.clientX,y:e.clientY,t:now});
+    while(drag.samples.length>2&&now-drag.samples[0].t>100)drag.samples.shift();
+  }
+});
+function endPointer(e){
+  if(!pts.has(e.pointerId))return;
+  pts.delete(e.pointerId);
+  if(pinch){
+    if(pts.size<2){pinch=null;remember();flash();
+      // carry on dragging with the finger that's still down
+      if(pts.size===1){const [id,p]=[...pts.entries()][0];startDrag({pointerId:id,clientX:p.x,clientY:p.y},true);}
+    }
+    if(pts.size===0)box.classList.remove('drag');
+    return;
+  }
+  box.classList.remove('drag');
+  if(!drag||e.pointerId!==drag.id)return;
+  const d=drag; drag=null;
+  if(e.type==='pointercancel')return;
+  const dx=e.clientX-d.x, dy=e.clientY-d.y, dt=Date.now()-d.t;
+  if(!d.moved){tap(e.clientX,e.clientY);return;}
+  // quick sideways flick with the whole width showing: next / previous hymn
+  const fitsAcross=sheet.offsetWidth<=box.clientWidth+2;
+  if(fitsAcross&&dt<400&&Math.abs(dx)>=70&&Math.abs(dx)>Math.abs(dy)*1.8){
+    if(dx<0&&current<TOTAL){openHymn(current+1);return;}
+    if(dx>0&&current>1){openHymn(current-1);return;}
+  }
+  // otherwise let the page glide to a stop
+  const s=d.samples, a=s[0], b=s[s.length-1], ms=b.t-a.t;
+  if(ms>0&&performance.now()-b.t<80){
+    let vx=(b.x-a.x)/ms*16, vy=(b.y-a.y)/ms*16;
+    const step=()=>{vx*=0.92;vy*=0.92;if(Math.hypot(vx,vy)<0.5){glide=0;return;}
+      tx+=vx;ty+=vy;clampPos();place();glide=requestAnimationFrame(step);};
+    if(Math.hypot(vx,vy)>2)glide=requestAnimationFrame(step);
+  }
+}
+box.addEventListener('pointerup',endPointer);
+box.addEventListener('pointercancel',endPointer);
+function tap(x,y){
+  const now=Date.now();
+  if(lastTap&&now-lastTap.t<300&&Math.hypot(x-lastTap.x,y-lastTap.y)<40){
+    clearTimeout(tapT);lastTap=null;
+    // double-tap: zoom in where tapped, or back to the whole hymn if already zoomed in
+    const f=fitScales(layout);
+    if(scale>f.all*1.3)fitAll(true);
+    else{touched=true;zoomAt(Math.max(f.width,f.all*2.2),x,y);remember();toast(Math.round(scale/f.width*100)+'%');}
+    return;
+  }
+  lastTap={t:now,x,y};
+  clearTimeout(tapT);
+  tapT=setTimeout(()=>{lastTap=null;const v=$('view');if(v.classList.contains('hide'))flash();else{clearTimeout(hideT);v.classList.add('hide');}},300);
+}
 ['gesturestart','gesturechange'].forEach(ev=>document.addEventListener(ev,e=>e.preventDefault()));
-// trackpad / ctrl+wheel zoom on desktop
-box.addEventListener('wheel',e=>{if(!e.ctrlKey)return;e.preventDefault();touched=true;zoomAt(scale*Math.exp(-e.deltaY/200),e.clientX,e.clientY);clearTimeout(rafP);rafP=setTimeout(remember,300);},{passive:false});
+// desktop: wheel / two-finger trackpad moves the hymn; ctrl+wheel or trackpad pinch zooms
+box.addEventListener('wheel',e=>{
+  e.preventDefault(); stopGlide();
+  if(e.ctrlKey){touched=true;zoomAt(scale*Math.exp(-e.deltaY/200),e.clientX,e.clientY);clearTimeout(wheelT);wheelT=setTimeout(remember,300);}
+  else{const k=e.deltaMode===1?20:1;tx-=e.deltaX*k;ty-=e.deltaY*k;clampPos();place();}
+},{passive:false});
+function panBy(dx,dy){stopGlide();tx+=dx;ty+=dy;clampPos();place();}
 
 // controls fade away so the hymn fills the screen; tap to bring them back
 let hideT=null;
 function flash(){const v=$('view');v.classList.remove('hide');clearTimeout(hideT);hideT=setTimeout(()=>v.classList.add('hide'),2500);}
-box.addEventListener('click',()=>{const v=$('view');if(v.classList.contains('hide'))flash();else{clearTimeout(hideT);v.classList.add('hide');}});
 $('backBtn').onclick=goFind;
 $('prevH').onclick=()=>{if(current>1)openHymn(current-1)};
 $('nextH').onclick=()=>{if(current<TOTAL)openHymn(current+1)};
